@@ -261,6 +261,12 @@
       modeRow.appendChild(modeText);
       panel.appendChild(modeRow);
 
+      const currentText = document.createElement('div');
+      currentText.id = 'sentence-stream-floating-voice-current';
+      currentText.style.cssText = 'font-size:12px;color:#e2e8f0;margin-bottom:6px;';
+      currentText.textContent = 'Current: -';
+      panel.appendChild(currentText);
+
       modeCheckbox.addEventListener('change', () => {
         voicePatchState.pinMode = !!modeCheckbox.checked;
         localStorage.setItem(
@@ -272,12 +278,22 @@
 
       select = document.createElement('select');
       select.id = 'sentence-stream-floating-voice';
-      select.style.cssText = 'width:100%;padding:6px 8px;border-radius:6px;color:#111;';
+      select.style.cssText = [
+        'width:100%',
+        'padding:6px 8px',
+        'border-radius:6px',
+        'border:1px solid #94a3b8',
+        'background:#ffffff',
+        'color:#0f172a',
+        'font-weight:600',
+      ].join(';');
       panel.appendChild(select);
       document.body.appendChild(panel);
       select.addEventListener('change', async () => {
         try {
           await updateVoiceInConfig(select.value);
+          const currentEl = document.getElementById('sentence-stream-floating-voice-current');
+          if (currentEl) currentEl.textContent = `Current: ${select.value}`;
           log('voice updated via floating selector:', select.value);
         } catch (err) {
           console.warn(LOG_PREFIX, 'floating voice update failed', err);
@@ -301,6 +317,10 @@
     }
     if (selectedVoice && expected.includes(selectedVoice)) {
       select.value = selectedVoice;
+    }
+    const currentEl = document.getElementById('sentence-stream-floating-voice-current');
+    if (currentEl) {
+      currentEl.textContent = `Current: ${select.value || selectedVoice || '-'}`;
     }
     return true;
   }
