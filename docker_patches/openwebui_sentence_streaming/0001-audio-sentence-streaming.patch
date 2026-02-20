@@ -1,0 +1,237 @@
+--- /tmp/openwebui_audio.orig.py	2026-02-20 19:16:21
++++ /tmp/openwebui_audio.py	2026-02-20 19:15:44
+@@ -5,6 +5,7 @@
+ import uuid
+ import html
+ import base64
++import re
+ from functools import lru_cache
+ from pydub import AudioSegment
+ from pydub.silence import split_on_silence
+@@ -29,7 +30,7 @@
+     APIRouter,
+ )
+ from fastapi.middleware.cors import CORSMiddleware
+-from fastapi.responses import FileResponse
++from fastapi.responses import FileResponse, StreamingResponse
+ from pydantic import BaseModel
+ 
+ 
+@@ -125,6 +126,44 @@
+         return None
+ 
+ 
++def split_text_for_tts(text: str, split_on: str, max_sentence_chars: int) -> list[str]:
++    text = (text or "").strip()
++    if not text:
++        return []
++
++    if split_on == "newline":
++        parts = [p.strip() for p in text.splitlines() if p.strip()]
++    elif split_on == "sentence":
++        parts = [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+", text) if p.strip()]
++    elif split_on == "punctuation":
++        parts = [p.strip() for p in re.split(r"(?<=[,.;:!?。！？；：])\s*", text) if p.strip()]
++    else:
++        parts = [text]
++
++    if max_sentence_chars <= 0:
++        return parts
++
++    output = []
++    for part in parts:
++        if len(part) <= max_sentence_chars:
++            output.append(part)
++            continue
++
++        start = 0
++        while start < len(part):
++            candidate_end = min(start + max_sentence_chars, len(part))
++            if candidate_end < len(part):
++                split_pos = part.rfind(" ", start, candidate_end)
++                if split_pos > start:
++                    candidate_end = split_pos
++            output.append(part[start:candidate_end].strip())
++            start = candidate_end
++            while start < len(part) and part[start] == " ":
++                start += 1
++
++    return [p for p in output if p]
++
++
+ def set_faster_whisper_model(model: str, auto_update: bool = False):
+     whisper_model = None
+     if model:
+@@ -165,6 +204,9 @@
+     MODEL: str
+     VOICE: str
+     SPLIT_ON: str
++    SENTENCE_STREAMING_ENABLED: bool = False
++    MAX_SENTENCE_CHARS: int = 220
++    PREBUFFER_CHUNKS: int = 1
+     AZURE_SPEECH_REGION: str
+     AZURE_SPEECH_BASE_URL: str
+     AZURE_SPEECH_OUTPUT_FORMAT: str
+@@ -205,6 +247,15 @@
+             "MODEL": request.app.state.config.TTS_MODEL,
+             "VOICE": request.app.state.config.TTS_VOICE,
+             "SPLIT_ON": request.app.state.config.TTS_SPLIT_ON,
++            "SENTENCE_STREAMING_ENABLED": getattr(
++                request.app.state.config, "TTS_SENTENCE_STREAMING_ENABLED", False
++            ),
++            "MAX_SENTENCE_CHARS": getattr(
++                request.app.state.config, "TTS_MAX_SENTENCE_CHARS", 220
++            ),
++            "PREBUFFER_CHUNKS": getattr(
++                request.app.state.config, "TTS_PREBUFFER_CHUNKS", 1
++            ),
+             "AZURE_SPEECH_REGION": request.app.state.config.TTS_AZURE_SPEECH_REGION,
+             "AZURE_SPEECH_BASE_URL": request.app.state.config.TTS_AZURE_SPEECH_BASE_URL,
+             "AZURE_SPEECH_OUTPUT_FORMAT": request.app.state.config.TTS_AZURE_SPEECH_OUTPUT_FORMAT,
+@@ -241,6 +292,11 @@
+     request.app.state.config.TTS_MODEL = form_data.tts.MODEL
+     request.app.state.config.TTS_VOICE = form_data.tts.VOICE
+     request.app.state.config.TTS_SPLIT_ON = form_data.tts.SPLIT_ON
++    request.app.state.config.TTS_SENTENCE_STREAMING_ENABLED = (
++        form_data.tts.SENTENCE_STREAMING_ENABLED
++    )
++    request.app.state.config.TTS_MAX_SENTENCE_CHARS = form_data.tts.MAX_SENTENCE_CHARS
++    request.app.state.config.TTS_PREBUFFER_CHUNKS = form_data.tts.PREBUFFER_CHUNKS
+     request.app.state.config.TTS_AZURE_SPEECH_REGION = form_data.tts.AZURE_SPEECH_REGION
+     request.app.state.config.TTS_AZURE_SPEECH_BASE_URL = (
+         form_data.tts.AZURE_SPEECH_BASE_URL
+@@ -291,6 +347,15 @@
+             "OPENAI_PARAMS": request.app.state.config.TTS_OPENAI_PARAMS,
+             "API_KEY": request.app.state.config.TTS_API_KEY,
+             "SPLIT_ON": request.app.state.config.TTS_SPLIT_ON,
++            "SENTENCE_STREAMING_ENABLED": getattr(
++                request.app.state.config, "TTS_SENTENCE_STREAMING_ENABLED", False
++            ),
++            "MAX_SENTENCE_CHARS": getattr(
++                request.app.state.config, "TTS_MAX_SENTENCE_CHARS", 220
++            ),
++            "PREBUFFER_CHUNKS": getattr(
++                request.app.state.config, "TTS_PREBUFFER_CHUNKS", 1
++            ),
+             "AZURE_SPEECH_REGION": request.app.state.config.TTS_AZURE_SPEECH_REGION,
+             "AZURE_SPEECH_BASE_URL": request.app.state.config.TTS_AZURE_SPEECH_BASE_URL,
+             "AZURE_SPEECH_OUTPUT_FORMAT": request.app.state.config.TTS_AZURE_SPEECH_OUTPUT_FORMAT,
+@@ -581,6 +646,118 @@
+         return FileResponse(file_path)
+ 
+ 
++@router.post("/speech/stream")
++async def speech_stream(request: Request, user=Depends(get_verified_user)):
++    if request.app.state.config.TTS_ENGINE != "openai":
++        raise HTTPException(
++            status_code=status.HTTP_400_BAD_REQUEST,
++            detail="Sentence streaming MVP currently supports openai TTS engine only.",
++        )
++
++    if user.role != "admin" and not has_permission(
++        user.id, "chat.tts", request.app.state.config.USER_PERMISSIONS
++    ):
++        raise HTTPException(
++            status_code=status.HTTP_403_FORBIDDEN,
++            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
++        )
++
++    if not getattr(request.app.state.config, "TTS_SENTENCE_STREAMING_ENABLED", False):
++        raise HTTPException(
++            status_code=status.HTTP_400_BAD_REQUEST,
++            detail="Sentence streaming is disabled in audio.tts settings.",
++        )
++
++    body = await request.body()
++    try:
++        payload = json.loads(body.decode("utf-8"))
++    except Exception as e:
++        log.exception(e)
++        raise HTTPException(status_code=400, detail="Invalid JSON payload")
++
++    payload = {
++        **payload,
++        **(request.app.state.config.TTS_OPENAI_PARAMS or {}),
++    }
++    payload["model"] = request.app.state.config.TTS_MODEL
++
++    split_on = request.app.state.config.TTS_SPLIT_ON or "punctuation"
++    max_sentence_chars = int(
++        max(80, min(1200, getattr(request.app.state.config, "TTS_MAX_SENTENCE_CHARS", 220)))
++    )
++    prebuffer_chunks = int(
++        max(1, min(8, getattr(request.app.state.config, "TTS_PREBUFFER_CHUNKS", 1)))
++    )
++    sentences = split_text_for_tts(payload.get("input", ""), split_on, max_sentence_chars)
++
++    headers = {
++        "Content-Type": "application/json",
++        "Authorization": f"Bearer {request.app.state.config.TTS_OPENAI_API_KEY}",
++    }
++    if ENABLE_FORWARD_USER_INFO_HEADERS:
++        headers = include_user_info_headers(headers, user)
++
++    async def generate():
++        start_payload = {
++            "type": "start",
++            "total_chunks": len(sentences),
++            "prebuffer_chunks": prebuffer_chunks,
++            "split_on": split_on,
++            "max_sentence_chars": max_sentence_chars,
++        }
++        yield f"data: {json.dumps(start_payload)}\n\n"
++
++        timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
++        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
++            for idx, sentence in enumerate(sentences):
++                chunk_payload = {
++                    **payload,
++                    "input": sentence,
++                }
++                r = await session.post(
++                    url=f"{request.app.state.config.TTS_OPENAI_API_BASE_URL}/audio/speech",
++                    json=chunk_payload,
++                    headers=headers,
++                    ssl=AIOHTTP_CLIENT_SESSION_SSL,
++                )
++                try:
++                    r.raise_for_status()
++                    audio_bytes = await r.read()
++                except Exception as e:
++                    detail = f"External: {e}"
++                    try:
++                        res = await r.json()
++                        if "error" in res:
++                            detail = f"External: {res['error']}"
++                    except Exception:
++                        pass
++                    error_payload = {"type": "error", "error": detail, "chunk_index": idx}
++                    yield f"data: {json.dumps(error_payload)}\n\n"
++                    return
++
++                data_payload = {
++                    "type": "chunk",
++                    "chunk_index": idx,
++                    "total_chunks": len(sentences),
++                    "text": sentence,
++                    "audio": base64.b64encode(audio_bytes).decode("utf-8"),
++                    "audio_content_type": r.headers.get("content-type", "audio/mpeg"),
++                }
++                yield f"data: {json.dumps(data_payload)}\n\n"
++
++        yield f"data: {json.dumps({'type': 'done', 'total_chunks': len(sentences)})}\n\n"
++
++    return StreamingResponse(
++        generate(),
++        media_type="text/event-stream",
++        headers={
++            "Cache-Control": "no-cache",
++            "Connection": "keep-alive",
++            "X-Accel-Buffering": "no",
++        },
++    )
++
++
+ def transcription_handler(request, file_path, metadata, user=None):
+     filename = os.path.basename(file_path)
+     file_dir = os.path.dirname(file_path)
