@@ -343,7 +343,26 @@ def split_sentences(text: str, max_sentence_chars: int) -> List[str]:
     cleaned = (text or "").strip()
     if not cleaned:
         return []
-    return chunk_text(cleaned, max_sentence_chars, sentence_chunking=True)
+
+    # True sentence mode for OpenAI stream:
+    # one sentence => one chunk (unless a single sentence is too long).
+    normalized = re.sub(r"\s+", " ", cleaned)
+    sentence_candidates = [
+        s.strip()
+        for s in re.findall(r"[^.!?。！？\n]+[.!?。！？]?", normalized)
+        if s.strip()
+    ]
+    if not sentence_candidates:
+        sentence_candidates = [normalized]
+
+    chunks: List[str] = []
+    for sentence in sentence_candidates:
+        if len(sentence) <= max_sentence_chars:
+            chunks.append(sentence)
+        else:
+            chunks.extend(chunk_text(sentence, max_sentence_chars, sentence_chunking=False))
+
+    return chunks
 
 
 def _build_openai_tts_context(voice: str):
