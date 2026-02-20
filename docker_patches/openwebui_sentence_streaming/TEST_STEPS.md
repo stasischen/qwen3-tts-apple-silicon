@@ -65,4 +65,11 @@ curl -X POST http://127.0.0.1:3000/api/v1/audio/speech \
 1. Open WebUI settings and keep TTS engine as `openai`.
 2. Use multi-sentence prompt and enable response auto playback.
 3. Open browser Network tab and verify calls/events for `/api/v1/audio/speech/stream` when sentence streaming is enabled.
-4. Set `tts.SENTENCE_STREAMING_ENABLED=false` through config API and verify UI uses `/api/v1/audio/speech` fallback.
+4. Click a message speaker button (`speak-button-*`) and confirm audio starts before full text would finish (chunk-by-chunk).
+5. Set `tts.SENTENCE_STREAMING_ENABLED=false` through config API and verify UI falls back to original `/api/v1/audio/speech` path.
+
+## 7) Frontend hook smoke check
+
+```bash
+curl -s http://127.0.0.1:3000 | grep -n \"audio-sentence-streaming-mvp.js\"
+```
