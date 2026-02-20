@@ -107,16 +107,32 @@
     return '';
   }
 
-  function fallbackClick(btn) {
-    if (!btn) return;
-    btn.dataset.sentenceStreamBypass = '1';
-    try {
-      btn.click();
-    } finally {
-      setTimeout(() => {
-        delete btn.dataset.sentenceStreamBypass;
-      }, 0);
-    }
+  function showStreamError(message) {
+    const text = `${LOG_PREFIX} stream failed: ${message}`;
+    console.warn(text);
+    const prev = document.getElementById('sentence-stream-mvp-error');
+    if (prev) prev.remove();
+    const el = document.createElement('div');
+    el.id = 'sentence-stream-mvp-error';
+    el.textContent = text;
+    el.style.cssText = [
+      'position:fixed',
+      'left:16px',
+      'right:16px',
+      'bottom:16px',
+      'z-index:99999',
+      'padding:10px 12px',
+      'border-radius:8px',
+      'background:#7f1d1d',
+      'color:#fff',
+      'font-size:12px',
+      'font-family:monospace',
+      'box-shadow:0 8px 24px rgba(0,0,0,.35)',
+    ].join(';');
+    document.body.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 6000);
   }
 
   async function streamSpeech(messageId, text) {
@@ -227,9 +243,8 @@
     event.stopImmediatePropagation();
 
     handleSpeakClick(btn, event).catch((err) => {
-      console.warn(LOG_PREFIX, 'stream playback failed, fallback to default:', err);
       stopPlayback();
-      fallbackClick(btn);
+      showStreamError(err && err.message ? err.message : String(err));
     });
   }
 
