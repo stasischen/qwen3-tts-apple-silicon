@@ -10,7 +10,7 @@ import base64
 import logging
 import warnings
 from pathlib import Path
-from typing import Optional, List
+from typing import Optional, List, Dict
 from contextlib import asynccontextmanager
 
 # Suppress warnings
@@ -45,8 +45,9 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 BASE_DIR = Path(__file__).parent
-MODELS_DIR = BASE_DIR / "models"
-VOICES_DIR = BASE_DIR / "voices"
+# Allow overriding model/voice paths from environment for external storage layouts.
+MODELS_DIR = Path(os.getenv("QWEN3_TTS_MODELS_DIR", str(BASE_DIR / "models")))
+VOICES_DIR = Path(os.getenv("QWEN3_TTS_VOICES_DIR", str(BASE_DIR / "voices")))
 OUTPUTS_DIR = BASE_DIR / "outputs"
 STATIC_DIR = BASE_DIR / "static"
 SAMPLE_RATE = 24000
@@ -92,9 +93,20 @@ MODEL_PATHS = {
     "base_lite": "Qwen3-TTS-12Hz-0.6B-Base-8bit",
 }
 
+MODEL_TYPES = ("custom_voice", "voice_design", "base")
+MODEL_VARIANTS = ("auto", "lite", "pro")
+MODEL_PREFS_FILE = BASE_DIR / "model_preferences.json"
+OPENAI_TTS_PREFS_FILE = BASE_DIR / "openai_tts_preferences.json"
+
 # Global model cache
 loaded_models = {}
-current_model_type = None
+current_model_key = None
+model_preferences: Dict[str, str] = {k: "auto" for k in MODEL_TYPES}
+openai_tts_preferences: Dict[str, object] = {
+    "sentence_streaming_enabled": False,
+    "max_sentence_chars": 220,
+    "prebuffer_chunks": 1,
+}
 
 
 def get_model_path(folder_name: str) -> Optional[Path]:
@@ -112,32 +124,108 @@ def get_model_path(folder_name: str) -> Optional[Path]:
     return full_path
 
 
+def _variant_available(model_type: str, variant: str) -> bool:
+    key = f"{model_type}_{variant}"
+    if key not in MODEL_PATHS:
+        return False
+    return get_model_path(MODEL_PATHS[key]) is not None
+
+
+def _resolve_variant(model_type: str, preference: str) -> Optional[str]:
+    """Resolve the effective variant to load under a given preference."""
+    if preference == "lite":
+        return "lite" if _variant_available(model_type, "lite") else None
+    if preference == "pro":
+        return "pro" if _variant_available(model_type, "pro") else None
+
+    # auto: prefer lite, then pro
+    if _variant_available(model_type, "lite"):
+        return "lite"
+    if _variant_available(model_type, "pro"):
+        return "pro"
+    return None
+
+
+def _save_model_preferences():
+    with open(MODEL_PREFS_FILE, "w") as f:
+        json_module.dump(model_preferences, f, indent=2)
+
+
+def _load_model_preferences():
+    global model_preferences
+    if not MODEL_PREFS_FILE.exists():
+        return
+    try:
+        with open(MODEL_PREFS_FILE, "r") as f:
+            data = json_module.load(f)
+        for model_type in MODEL_TYPES:
+            value = str(data.get(model_type, "auto")).lower()
+            model_preferences[model_type] = value if value in MODEL_VARIANTS else "auto"
+        logger.info(f"Loaded model preferences: {model_preferences}")
+    except Exception as e:
+        logger.warning(f"Failed to load model preferences: {e}")
+
+
+def _save_openai_tts_preferences():
+    with open(OPENAI_TTS_PREFS_FILE, "w") as f:
+        json_module.dump(openai_tts_preferences, f, indent=2)
+
+
+def _load_openai_tts_preferences():
+    if not OPENAI_TTS_PREFS_FILE.exists():
+        return
+    try:
+        with open(OPENAI_TTS_PREFS_FILE, "r") as f:
+            data = json_module.load(f)
+        if isinstance(data.get("sentence_streaming_enabled"), bool):
+            openai_tts_preferences["sentence_streaming_enabled"] = data["sentence_streaming_enabled"]
+        if isinstance(data.get("max_sentence_chars"), int):
+            openai_tts_preferences["max_sentence_chars"] = max(80, min(1200, data["max_sentence_chars"]))
+        if isinstance(data.get("prebuffer_chunks"), int):
+            openai_tts_preferences["prebuffer_chunks"] = max(1, min(8, data["prebuffer_chunks"]))
+        logger.info(f"Loaded OpenAI TTS preferences: {openai_tts_preferences}")
+    except Exception as e:
+        logger.warning(f"Failed to load OpenAI TTS preferences: {e}")
+
+
 def get_available_model(model_type: str):
-    """Get the best available model (prefer lite for speed, fall back to pro)."""
-    global loaded_models, current_model_type
+    """Get model based on selected preference (auto/lite/pro)."""
+    global loaded_models, current_model_key
+
+    preference = model_preferences.get(model_type, "auto")
+    resolved_variant = _resolve_variant(model_type, preference)
+    if resolved_variant is None:
+        raise HTTPException(
+            status_code=500,
+            detail=f"No available model for {model_type} with preference '{preference}'.",
+        )
+
+    model_key = f"{model_type}:{resolved_variant}"
 
     # Check if we need to switch models
-    if current_model_type != model_type:
+    if current_model_key != model_key:
         # Clear previous models to save memory
         loaded_models.clear()
         gc.collect()
-        current_model_type = model_type
+        current_model_key = model_key
 
-    if model_type in loaded_models:
-        return loaded_models[model_type]
+    if model_key in loaded_models:
+        return loaded_models[model_key]
 
-    # Try lite first (faster), then pro
-    for suffix in ["_lite", "_pro"]:
-        key = f"{model_type}{suffix}"
-        if key in MODEL_PATHS:
-            model_path = get_model_path(MODEL_PATHS[key])
-            if model_path:
-                logger.info(f"Loading model from {model_path}")
-                model = load_model(str(model_path))
-                loaded_models[model_type] = model
-                return model
+    path_key = f"{model_type}_{resolved_variant}"
+    model_path = get_model_path(MODEL_PATHS[path_key])
+    if model_path:
+        logger.info(
+            f"Loading {model_type} model ({resolved_variant}, preference={preference}) from {model_path}"
+        )
+        model = load_model(str(model_path))
+        loaded_models[model_key] = model
+        return model
 
-    raise HTTPException(status_code=500, detail=f"No {model_type} model found. Please run the install script.")
+    raise HTTPException(
+        status_code=500,
+        detail=f"Model path missing for {model_type} ({resolved_variant}).",
+    )
 
 
 # Pydantic models for API
@@ -175,6 +263,25 @@ class AudioResponse(BaseModel):
     format: str = "wav"
 
 
+class OpenAITTSRequest(BaseModel):
+    model: str = Field(default="qwen3-tts")
+    input: str = Field(..., min_length=1)
+    voice: str = Field(default="alloy")
+    response_format: str = Field(default="wav")
+    speed: float = Field(default=1.0, ge=0.25, le=4.0)
+
+
+class OpenAITTSStreamRequest(OpenAITTSRequest):
+    sentence_streaming: Optional[bool] = None
+    max_sentence_chars: Optional[int] = Field(default=None, ge=80, le=1200)
+
+
+class ModelPreferencesUpdateRequest(BaseModel):
+    custom_voice: Optional[str] = None
+    voice_design: Optional[str] = None
+    base: Optional[str] = None
+
+
 class SpeakerInfo(BaseModel):
     name: str
     description: str
@@ -187,6 +294,12 @@ class SpeakersResponse(BaseModel):
 
 class LanguagesResponse(BaseModel):
     languages: List[str]
+
+
+class OpenAITTSPreferencesUpdateRequest(BaseModel):
+    sentence_streaming_enabled: Optional[bool] = None
+    max_sentence_chars: Optional[int] = Field(default=None, ge=80, le=1200)
+    prebuffer_chunks: Optional[int] = Field(default=None, ge=1, le=8)
 
 
 # Speaker information (matching Mac01)
@@ -206,6 +319,88 @@ SUPPORTED_LANGUAGES = [
     "Auto", "Chinese", "English", "Japanese", "Korean",
     "German", "French", "Russian", "Portuguese", "Spanish", "Italian"
 ]
+
+
+def resolve_saved_voice_prompt(voice_value: str) -> Optional[tuple[str, dict]]:
+    """Resolve voice value to a saved prompt by prompt_id or name."""
+    if not voice_value:
+        return None
+
+    # 1) direct prompt_id match
+    if voice_value in saved_voice_prompts:
+        return voice_value, saved_voice_prompts[voice_value]
+
+    # 2) exact name match (case-insensitive)
+    for prompt_id, data in saved_voice_prompts.items():
+        name = (data.get("name") or "").strip()
+        if name and name.lower() == voice_value.lower():
+            return prompt_id, data
+
+    return None
+
+
+def split_sentences(text: str, max_sentence_chars: int) -> List[str]:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return []
+    return chunk_text(cleaned, max_sentence_chars, sentence_chunking=True)
+
+
+def _build_openai_tts_context(voice: str):
+    normalized_voice = (voice or "").strip() or "Vivian"
+    resolved_prompt = resolve_saved_voice_prompt(normalized_voice)
+
+    if resolved_prompt:
+        prompt_id, prompt_data = resolved_prompt
+        logger.info(f"OpenAI TTS using saved clone voice: {normalized_voice} ({prompt_id})")
+        import tempfile
+
+        audio_bytes = ensure_wav_bytes(base64.b64decode(prompt_data["ref_audio_base64"]))
+        temp_ref_file = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        temp_ref_file.write(audio_bytes)
+        temp_ref_file.close()
+        return {
+            "kind": "saved_prompt",
+            "model": get_available_model("base"),
+            "prompt_data": prompt_data,
+            "ref_audio_path": temp_ref_file.name,
+            "voice": normalized_voice,
+        }
+
+    speaker_names = {s.name.lower(): s.name for s in SPEAKERS}
+    speaker = speaker_names.get(normalized_voice.lower(), "Vivian")
+    logger.info(f"OpenAI TTS using preset speaker: {speaker}")
+    return {
+        "kind": "preset_speaker",
+        "model": get_available_model("custom_voice"),
+        "speaker": speaker,
+        "voice": normalized_voice,
+    }
+
+
+def _cleanup_openai_tts_context(context: dict):
+    ref_audio_path = context.get("ref_audio_path")
+    if ref_audio_path and os.path.exists(ref_audio_path):
+        os.unlink(ref_audio_path)
+
+
+def _generate_openai_tts_audio(context: dict, text: str, speed: float):
+    if context["kind"] == "saved_prompt":
+        return generate_with_temp_dir(
+            context["model"],
+            text=text,
+            ref_audio=context["ref_audio_path"],
+            ref_text=context["prompt_data"].get("ref_text") or ".",
+            speed=speed,
+        )
+
+    return generate_with_temp_dir(
+        context["model"],
+        text=text,
+        voice=context["speaker"],
+        instruct="Normal tone",
+        speed=speed,
+    )
 
 
 def numpy_to_wav_bytes(audio_data: np.ndarray, sample_rate: int) -> bytes:
@@ -260,50 +455,61 @@ def generate_with_temp_dir(model, **kwargs):
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def chunk_text(text: str, max_chunk_size: int = 500) -> List[str]:
+def chunk_text(
+    text: str,
+    max_chunk_size: int = 500,
+    sentence_chunking: bool = True,
+) -> List[str]:
     """
     Split text into chunks by sentences, keeping chunks under max_chunk_size.
     Tries to maintain natural sentence boundaries for better TTS quality.
     """
-    # Split by sentence-ending punctuation
-    sentence_pattern = r'(?<=[.!?])\s+'
-    sentences = re.split(sentence_pattern, text.strip())
+    text = text.strip()
+    if not text:
+        return []
 
     chunks = []
     current_chunk = ""
 
-    for sentence in sentences:
-        sentence = sentence.strip()
-        if not sentence:
-            continue
+    if sentence_chunking:
+        # Split by sentence-ending punctuation
+        sentence_pattern = r'(?<=[.!?])\s+'
+        sentences = re.split(sentence_pattern, text)
 
-        # If adding this sentence would exceed max size, save current chunk
-        if current_chunk and len(current_chunk) + len(sentence) + 1 > max_chunk_size:
-            chunks.append(current_chunk.strip())
-            current_chunk = sentence
-        else:
-            if current_chunk:
-                current_chunk += " " + sentence
-            else:
+        for sentence in sentences:
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+
+            # If adding this sentence would exceed max size, save current chunk
+            if current_chunk and len(current_chunk) + len(sentence) + 1 > max_chunk_size:
+                chunks.append(current_chunk.strip())
                 current_chunk = sentence
+            else:
+                if current_chunk:
+                    current_chunk += " " + sentence
+                else:
+                    current_chunk = sentence
 
-    # Don't forget the last chunk
-    if current_chunk.strip():
-        chunks.append(current_chunk.strip())
+        # Don't forget the last chunk
+        if current_chunk.strip():
+            chunks.append(current_chunk.strip())
 
-    # If no chunks (text had no sentence boundaries), split by max size
-    if not chunks and text.strip():
-        text = text.strip()
-        while text:
-            # Try to split at a space near max_chunk_size
-            if len(text) <= max_chunk_size:
-                chunks.append(text)
-                break
-            split_pos = text.rfind(' ', 0, max_chunk_size)
-            if split_pos == -1:
-                split_pos = max_chunk_size
-            chunks.append(text[:split_pos].strip())
-            text = text[split_pos:].strip()
+        if chunks:
+            return chunks
+
+    # Fixed-size fallback (or explicit non-sentence mode)
+    while text:
+        if len(text) <= max_chunk_size:
+            chunks.append(text)
+            break
+
+        # Try to split at a space near max_chunk_size
+        split_pos = text.rfind(' ', 0, max_chunk_size)
+        if split_pos == -1:
+            split_pos = max_chunk_size
+        chunks.append(text[:split_pos].strip())
+        text = text[split_pos:].strip()
 
     return chunks
 
@@ -316,6 +522,8 @@ async def lifespan(app: FastAPI):
     # Create directories
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    _load_model_preferences()
+    _load_openai_tts_preferences()
 
     yield
 
@@ -495,6 +703,7 @@ class StreamingVoiceCloneRequest(BaseModel):
     speed: float = 1.0
     chunk_size: int = 500  # Max characters per chunk
     seed: Optional[int] = None  # Random seed for consistent voice across chunks
+    sentence_chunking: bool = True
 
 
 @app.post("/api/v1/base/clone/stream")
@@ -527,7 +736,11 @@ async def clone_voice_stream(request: StreamingVoiceCloneRequest):
 
             try:
                 # Chunk the text
-                chunks = chunk_text(request.text, request.chunk_size)
+                chunks = chunk_text(
+                    request.text,
+                    request.chunk_size,
+                    sentence_chunking=request.sentence_chunking,
+                )
                 total_chunks = len(chunks)
 
                 logger.info(f"Streaming voice clone: {total_chunks} chunks from {len(request.text)} chars")
@@ -817,6 +1030,7 @@ class StreamingGenerateWithPromptRequest(BaseModel):
     speed: float = 1.0
     chunk_size: int = 500
     seed: Optional[int] = None  # Random seed for consistent voice across chunks
+    sentence_chunking: bool = True
 
 
 @app.post("/api/v1/base/generate-with-prompt/stream")
@@ -852,7 +1066,11 @@ async def stream_generate_with_voice_clone_prompt(request: StreamingGenerateWith
 
             try:
                 # Chunk the text
-                chunks = chunk_text(request.text, request.chunk_size)
+                chunks = chunk_text(
+                    request.text,
+                    request.chunk_size,
+                    sentence_chunking=request.sentence_chunking,
+                )
                 total_chunks = len(chunks)
 
                 logger.info(f"Streaming with saved prompt: {total_chunks} chunks from {len(request.text)} chars")
@@ -1053,12 +1271,225 @@ async def health_check():
 
 @app.get("/health/models")
 async def models_status():
-    """Check which models are available."""
+    """Check model availability and active preference/variant."""
     status = {}
     for key, folder in MODEL_PATHS.items():
         path = get_model_path(folder)
         status[key] = "available" if path else "not_found"
-    return {"models": status}
+
+    custom_variant = _resolve_variant("custom_voice", model_preferences["custom_voice"])
+    design_variant = _resolve_variant("voice_design", model_preferences["voice_design"])
+    base_variant = _resolve_variant("base", model_preferences["base"])
+
+    return {
+        "models": status,
+        "custom_voice_loaded": custom_variant is not None,
+        "voice_design_loaded": design_variant is not None,
+        "base_loaded": base_variant is not None,
+        "preferences": model_preferences,
+        "active_variants": {
+            "custom_voice": custom_variant,
+            "voice_design": design_variant,
+            "base": base_variant,
+        },
+        "available_variants": {
+            "custom_voice": {
+                "lite": _variant_available("custom_voice", "lite"),
+                "pro": _variant_available("custom_voice", "pro"),
+            },
+            "voice_design": {
+                "lite": _variant_available("voice_design", "lite"),
+                "pro": _variant_available("voice_design", "pro"),
+            },
+            "base": {
+                "lite": _variant_available("base", "lite"),
+                "pro": _variant_available("base", "pro"),
+            },
+        },
+    }
+
+
+@app.get("/api/v1/models/preferences")
+async def get_model_preferences():
+    return {
+        "preferences": model_preferences,
+        "available_variants": {
+            "custom_voice": {
+                "lite": _variant_available("custom_voice", "lite"),
+                "pro": _variant_available("custom_voice", "pro"),
+            },
+            "voice_design": {
+                "lite": _variant_available("voice_design", "lite"),
+                "pro": _variant_available("voice_design", "pro"),
+            },
+            "base": {
+                "lite": _variant_available("base", "lite"),
+                "pro": _variant_available("base", "pro"),
+            },
+        },
+    }
+
+
+@app.post("/api/v1/models/preferences")
+async def set_model_preferences(request: ModelPreferencesUpdateRequest):
+    global current_model_key
+    updates = request.model_dump(exclude_none=True)
+    if not updates:
+        return {"preferences": model_preferences, "message": "No changes"}
+
+    for model_type, value in updates.items():
+        value = str(value).lower().strip()
+        if value not in MODEL_VARIANTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid variant '{value}' for {model_type}; use auto/lite/pro.",
+            )
+        model_preferences[model_type] = value
+
+    _save_model_preferences()
+
+    # Clear loaded model cache so next request reloads with new selection.
+    loaded_models.clear()
+    gc.collect()
+    current_model_key = None
+
+    return {"preferences": model_preferences, "message": "Model preferences updated"}
+
+
+@app.get("/api/v1/openai/tts/preferences")
+async def get_openai_tts_preferences():
+    return {"preferences": openai_tts_preferences}
+
+
+@app.post("/api/v1/openai/tts/preferences")
+async def set_openai_tts_preferences(request: OpenAITTSPreferencesUpdateRequest):
+    updates = request.model_dump(exclude_none=True)
+    if not updates:
+        return {"preferences": openai_tts_preferences, "message": "No changes"}
+
+    for key, value in updates.items():
+        openai_tts_preferences[key] = value
+
+    _save_openai_tts_preferences()
+    return {"preferences": openai_tts_preferences, "message": "OpenAI TTS preferences updated"}
+
+
+@app.get("/v1/models")
+async def openai_models():
+    """OpenAI-compatible models list for clients that probe available model IDs."""
+    data = [
+        {"id": "qwen3-tts", "object": "model", "owned_by": "local"},
+    ]
+    return {"object": "list", "data": data}
+
+
+@app.get("/v1/audio/models")
+async def openai_audio_models():
+    """OpenAI-compatible audio models list used by Open WebUI settings UI."""
+    return {"models": [{"id": "qwen3-tts", "name": "qwen3-tts"}]}
+
+
+@app.get("/v1/audio/voices")
+async def openai_audio_voices():
+    """OpenAI-compatible voices list (preset speakers + saved clone voices)."""
+    voices = []
+    seen = set()
+
+    # Saved clone voices first
+    for prompt_id, data in saved_voice_prompts.items():
+        name = (data.get("name") or "").strip()
+        voice_id = name or prompt_id
+        if voice_id in seen:
+            continue
+        seen.add(voice_id)
+        voices.append({"id": voice_id, "name": voice_id})
+
+    # Then preset speakers
+    for speaker in SPEAKERS:
+        if speaker.name in seen:
+            continue
+        seen.add(speaker.name)
+        voices.append({"id": speaker.name, "name": speaker.name})
+
+    return {"voices": voices}
+
+
+@app.post("/v1/audio/speech")
+async def openai_audio_speech(request: OpenAITTSRequest):
+    """OpenAI-compatible TTS endpoint for Open WebUI integration."""
+    try:
+        context = _build_openai_tts_context(request.voice)
+        try:
+            audio_data, sr = _generate_openai_tts_audio(context, request.input, request.speed)
+        finally:
+            _cleanup_openai_tts_context(context)
+        wav_bytes = numpy_to_wav_bytes(audio_data, sr)
+        return Response(content=wav_bytes, media_type="audio/wav")
+    except Exception as e:
+        logger.error(f"OpenAI TTS error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/v1/audio/speech/stream")
+async def openai_audio_speech_stream(request: OpenAITTSStreamRequest):
+    """OpenAI-compatible sentence streaming endpoint for Open WebUI MVP."""
+    enabled = request.sentence_streaming
+    if enabled is None:
+        enabled = bool(openai_tts_preferences.get("sentence_streaming_enabled", False))
+    if not enabled:
+        raise HTTPException(
+            status_code=400,
+            detail="Sentence streaming is disabled. Enable /api/v1/openai/tts/preferences or set sentence_streaming=true.",
+        )
+
+    max_sentence_chars = request.max_sentence_chars
+    if max_sentence_chars is None:
+        max_sentence_chars = int(openai_tts_preferences.get("max_sentence_chars", 220))
+    prebuffer_chunks = int(openai_tts_preferences.get("prebuffer_chunks", 1))
+    segments = split_sentences(request.input, max_sentence_chars)
+
+    def generate_stream():
+        context = None
+        try:
+            context = _build_openai_tts_context(request.voice)
+            total_chunks = len(segments)
+            start_payload = {
+                "type": "start",
+                "total_chunks": total_chunks,
+                "prebuffer_chunks": prebuffer_chunks,
+                "max_sentence_chars": max_sentence_chars,
+            }
+            yield f"data: {json_module.dumps(start_payload)}\n\n"
+
+            for idx, segment in enumerate(segments):
+                audio_data, sample_rate = _generate_openai_tts_audio(context, segment, request.speed)
+                payload = {
+                    "type": "chunk",
+                    "chunk_index": idx,
+                    "total_chunks": total_chunks,
+                    "text": segment,
+                    "sample_rate": sample_rate,
+                    "audio": numpy_to_base64(audio_data, sample_rate),
+                }
+                yield f"data: {json_module.dumps(payload)}\n\n"
+
+            yield f"data: {json_module.dumps({'type': 'done', 'total_chunks': total_chunks})}\n\n"
+        except Exception as e:
+            logger.error(f"OpenAI sentence streaming error: {e}")
+            yield f"data: {json_module.dumps({'type': 'error', 'error': str(e)})}\n\n"
+        finally:
+            if context is not None:
+                _cleanup_openai_tts_context(context)
+
+    return StreamingResponse(
+        generate_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/demo")
