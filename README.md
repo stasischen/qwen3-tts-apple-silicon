@@ -88,6 +88,56 @@ curl -X POST "http://localhost:7860/api/generate" \
   --output output.wav
 ```
 
+## Open WebUI Sentence Streaming MVP
+
+This project now provides an OpenAI-compatible sentence-streaming endpoint for Open WebUI integration:
+
+- `POST /v1/audio/speech` (fallback: full WAV in one response)
+- `POST /v1/audio/speech/stream` (SSE: sentence-by-sentence chunk events)
+- `GET/POST /api/v1/openai/tts/preferences` (global toggle/settings)
+
+### Toggle sentence streaming (MVP switch)
+
+```bash
+curl -X POST "http://127.0.0.1:5050/api/v1/openai/tts/preferences" \
+  -H "Content-Type: application/json" \
+  -d '{"sentence_streaming_enabled": true, "max_sentence_chars": 180, "prebuffer_chunks": 1}'
+```
+
+### Verify sentence stream with curl
+
+```bash
+curl -N -X POST "http://127.0.0.1:5050/v1/audio/speech/stream" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "qwen3-tts",
+    "input": "First sentence. Second sentence. Third sentence.",
+    "voice": "Vivian"
+  }'
+```
+
+Expected SSE event order:
+1. `start`
+2. One or more `chunk` events (each contains base64 WAV for a sentence chunk)
+3. `done`
+
+### Verify fallback path
+
+```bash
+curl -X POST "http://127.0.0.1:5050/v1/audio/speech" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen3-tts","input":"Fallback full wav test.","voice":"Vivian"}' \
+  --output /tmp/openai_fallback.wav
+```
+
+### Open WebUI UI test steps (manual)
+
+1. In Open WebUI, keep TTS provider as `openai`, base URL `http://host.docker.internal:5050/v1`.
+2. Ensure bridge toggle is on by calling the preferences API above.
+3. Trigger TTS from a multi-sentence answer in Open WebUI.
+4. Confirm server logs show multiple sentence chunk generations for `/v1/audio/speech/stream`.
+5. Turn off sentence streaming (`sentence_streaming_enabled=false`) and confirm TTS still works via `/v1/audio/speech` full WAV fallback.
+
 ## Output Files
 
 Generated audio files are saved to:
