@@ -196,6 +196,65 @@
     return true;
   }
 
+  function ensureFloatingVoiceSelector(voices, selectedVoice) {
+    if (!voices || voices.length === 0) return false;
+    let panel = document.getElementById('sentence-stream-floating-voice-panel');
+    let select = document.getElementById('sentence-stream-floating-voice');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'sentence-stream-floating-voice-panel';
+      panel.style.cssText = [
+        'position:fixed',
+        'right:16px',
+        'bottom:16px',
+        'z-index:99998',
+        'padding:10px',
+        'border-radius:10px',
+        'background:rgba(15,23,42,.92)',
+        'border:1px solid rgba(148,163,184,.45)',
+        'color:#fff',
+        'width:260px',
+        'box-shadow:0 10px 24px rgba(0,0,0,.35)',
+      ].join(';');
+      const title = document.createElement('div');
+      title.textContent = 'TTS Voice (patched)';
+      title.style.cssText = 'font-size:12px;opacity:.85;margin-bottom:8px;';
+      panel.appendChild(title);
+      select = document.createElement('select');
+      select.id = 'sentence-stream-floating-voice';
+      select.style.cssText = 'width:100%;padding:6px 8px;border-radius:6px;color:#111;';
+      panel.appendChild(select);
+      document.body.appendChild(panel);
+      select.addEventListener('change', async () => {
+        try {
+          await updateVoiceInConfig(select.value);
+          log('voice updated via floating selector:', select.value);
+        } catch (err) {
+          console.warn(LOG_PREFIX, 'floating voice update failed', err);
+        }
+      });
+    }
+
+    const currentOptions = Array.from(select.options || []).map((o) => o.value);
+    const expected = voices.map((v) => v.id);
+    const isSame =
+      currentOptions.length === expected.length &&
+      currentOptions.every((v, idx) => v === expected[idx]);
+    if (!isSame) {
+      while (select.options.length > 0) select.remove(0);
+      for (const v of voices) {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.name || v.id;
+        select.appendChild(opt);
+      }
+    }
+    if (selectedVoice && expected.includes(selectedVoice)) {
+      select.value = selectedVoice;
+    }
+    return true;
+  }
+
   async function patchTtsVoiceSelects() {
     const now = Date.now();
     if (now - voicePatchState.lastPatchAt < 1200) return;
@@ -217,6 +276,9 @@
       }
       const rowContainer = findVoiceRowContainer();
       if (ensureInlineVoiceSelector(rowContainer, voices, selectedVoice)) {
+        patchedCount++;
+      }
+      if (ensureFloatingVoiceSelector(voices, selectedVoice)) {
         patchedCount++;
       }
       if (patchedCount > 0) {
