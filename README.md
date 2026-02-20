@@ -96,6 +96,23 @@ This project now provides an OpenAI-compatible sentence-streaming endpoint for O
 - `POST /v1/audio/speech/stream` (SSE: sentence-by-sentence chunk events)
 - `GET/POST /api/v1/openai/tts/preferences` (global toggle/settings)
 
+### Start bridge for Docker Open WebUI
+
+Use the provided startup script so the bridge is always launched from this project's virtual env:
+
+```bash
+cd /Users/ywchen/Dev/tools/pinokio/api/Qwen3-TTS-MLX-WebUI-Enhanced.git/app
+./start_bridge.sh
+```
+
+If Open WebUI runs in Docker, set TTS base URL to:
+
+```text
+http://host.docker.internal:5050/v1
+```
+
+`127.0.0.1` inside container means the container itself, not your host Mac.
+
 ### Toggle sentence streaming (MVP switch)
 
 ```bash
