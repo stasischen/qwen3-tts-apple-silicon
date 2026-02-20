@@ -606,6 +606,14 @@
 
     if (btn.dataset.sentenceStreamBypass === '1') return;
 
+    // Disable auto-triggered TTS playback after message generation.
+    // Only allow trusted user clicks to start playback.
+    if (!event.isTrusted) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+
     event.preventDefault();
     event.stopImmediatePropagation();
 
