@@ -15,6 +15,7 @@
     voices: null,
     config: null,
     lastPatchAt: 0,
+    pinMode: localStorage.getItem('sentenceStreamVoicePanelMode') === 'pinned',
   };
 
   function log(...args) {
@@ -246,6 +247,29 @@
       title.textContent = 'TTS Voice (patched)';
       title.style.cssText = 'font-size:12px;opacity:.85;margin-bottom:8px;';
       panel.appendChild(title);
+
+      const modeRow = document.createElement('label');
+      modeRow.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;opacity:.9;margin-bottom:8px;cursor:pointer;';
+      const modeCheckbox = document.createElement('input');
+      modeCheckbox.type = 'checkbox';
+      modeCheckbox.id = 'sentence-stream-floating-voice-pin';
+      modeCheckbox.checked = !!voicePatchState.pinMode;
+      const modeText = document.createElement('span');
+      modeText.id = 'sentence-stream-floating-voice-mode-text';
+      modeText.textContent = voicePatchState.pinMode ? 'Always show' : 'Auto-hide';
+      modeRow.appendChild(modeCheckbox);
+      modeRow.appendChild(modeText);
+      panel.appendChild(modeRow);
+
+      modeCheckbox.addEventListener('change', () => {
+        voicePatchState.pinMode = !!modeCheckbox.checked;
+        localStorage.setItem(
+          'sentenceStreamVoicePanelMode',
+          voicePatchState.pinMode ? 'pinned' : 'auto'
+        );
+        modeText.textContent = voicePatchState.pinMode ? 'Always show' : 'Auto-hide';
+      });
+
       select = document.createElement('select');
       select.id = 'sentence-stream-floating-voice';
       select.style.cssText = 'width:100%;padding:6px 8px;border-radius:6px;color:#111;';
@@ -283,7 +307,7 @@
 
   function hideFloatingVoiceSelector() {
     const panel = document.getElementById('sentence-stream-floating-voice-panel');
-    if (panel) {
+    if (panel && !voicePatchState.pinMode) {
       panel.style.display = 'none';
     }
   }
