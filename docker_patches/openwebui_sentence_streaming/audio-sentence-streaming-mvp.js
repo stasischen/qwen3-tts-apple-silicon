@@ -11,9 +11,129 @@
     activeMessageId: null,
     streamDone: false,
   };
+  const voicePatchState = {
+    voices: null,
+    config: null,
+    lastPatchAt: 0,
+  };
 
   function log(...args) {
     console.log(LOG_PREFIX, ...args);
+  }
+
+  async function fetchAudioConfig() {
+    const res = await fetch('/api/v1/audio/config', {
+      method: 'GET',
+      credentials: 'include'
+    });
+    if (!res.ok) throw new Error(`audio/config ${res.status}`);
+    return res.json();
+  }
+
+  async function fetchVoices() {
+    const res = await fetch('/api/v1/audio/voices', {
+      method: 'GET',
+      credentials: 'include'
+    });
+    if (!res.ok) throw new Error(`audio/voices ${res.status}`);
+    const data = await res.json();
+    return Array.isArray(data.voices) ? data.voices : [];
+  }
+
+  async function updateVoiceInConfig(nextVoice) {
+    if (!voicePatchState.config) {
+      voicePatchState.config = await fetchAudioConfig();
+    }
+    const payload = JSON.parse(JSON.stringify(voicePatchState.config));
+    payload.tts = payload.tts || {};
+    payload.tts.VOICE = nextVoice;
+    const res = await fetch('/api/v1/audio/config/update', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`audio/config/update ${res.status}`);
+    voicePatchState.config = payload;
+  }
+
+  function looksLikeTtsVoiceSelect(el) {
+    if (!el || el.tagName !== 'SELECT') return false;
+    const id = (el.id || '').toLowerCase();
+    const name = (el.name || '').toLowerCase();
+    if (id.includes('voice') || name.includes('voice')) return true;
+    const scope = (el.closest('div,section,form') || el.parentElement || el);
+    const text = (scope.textContent || '').toLowerCase();
+    return text.includes('tts') && (text.includes('voice') || text.includes('聲音') || text.includes('文字轉語音'));
+  }
+
+  function patchVoiceSelectElement(el, voices, selectedVoice) {
+    if (!looksLikeTtsVoiceSelect(el)) return false;
+    if (!voices || voices.length === 0) return false;
+
+    const currentOptions = Array.from(el.options || []).map((o) => o.value);
+    const expected = voices.map((v) => v.id);
+    const isSame =
+      currentOptions.length === expected.length &&
+      currentOptions.every((v, idx) => v === expected[idx]);
+
+    if (!isSame) {
+      while (el.options.length > 0) el.remove(0);
+      for (const v of voices) {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.name || v.id;
+        el.appendChild(opt);
+      }
+    }
+
+    if (selectedVoice && expected.includes(selectedVoice)) {
+      el.value = selectedVoice;
+    }
+
+    if (el.disabled) el.disabled = false;
+    el.removeAttribute('disabled');
+
+    if (!el.dataset.sentenceStreamVoicePatched) {
+      el.dataset.sentenceStreamVoicePatched = '1';
+      el.addEventListener('change', async () => {
+        try {
+          await updateVoiceInConfig(el.value);
+          log('voice updated via patched select:', el.value);
+        } catch (err) {
+          console.warn(LOG_PREFIX, 'failed to update voice from patched select', err);
+        }
+      });
+    }
+    return true;
+  }
+
+  async function patchTtsVoiceSelects() {
+    const now = Date.now();
+    if (now - voicePatchState.lastPatchAt < 1200) return;
+    voicePatchState.lastPatchAt = now;
+    try {
+      const [config, voices] = await Promise.all([
+        fetchAudioConfig(),
+        fetchVoices()
+      ]);
+      voicePatchState.config = config;
+      voicePatchState.voices = voices;
+
+      const selectedVoice = (((config || {}).tts || {}).VOICE || '').trim();
+      const selects = Array.from(document.querySelectorAll('select'));
+      let patchedCount = 0;
+      for (const sel of selects) {
+        if (patchVoiceSelectElement(sel, voices, selectedVoice)) patchedCount++;
+      }
+      if (patchedCount > 0) {
+        log('patched TTS voice selects:', patchedCount, 'selected=', selectedVoice);
+      }
+    } catch (err) {
+      console.warn(LOG_PREFIX, 'patchTtsVoiceSelects failed:', err);
+    }
   }
 
   function ensureAudio() {
@@ -262,6 +382,15 @@
   }
 
   document.addEventListener('click', clickHandler, true);
+  const observer = new MutationObserver(() => {
+    patchTtsVoiceSelects();
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(() => {
+    patchTtsVoiceSelects();
+  }, 2500);
+  patchTtsVoiceSelects();
+
   window.__openWebuiSentenceStreamMvp = {
     stop: stopPlayback
   };
