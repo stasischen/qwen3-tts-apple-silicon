@@ -110,9 +110,96 @@
     return true;
   }
 
+  function isAudioSettingsVisible() {
+    const txt = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+    return (
+      txt.includes('文字轉語音') ||
+      txt.includes('tts') ||
+      txt.includes('text-to-speech') ||
+      txt.includes('voice')
+    );
+  }
+
+  function findVoiceRowContainer() {
+    const selectors = ['label', 'div', 'span', 'p', 'h3', 'h4'];
+    for (const sel of selectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const n of nodes) {
+        const t = (n.textContent || '').trim().toLowerCase();
+        if (!t) continue;
+        if (
+          t.includes('文字轉語音') && t.includes('聲音') ||
+          t.includes('tts') && t.includes('voice') ||
+          t.includes('text-to-speech') && t.includes('voice')
+        ) {
+          return n.closest('div,section,form') || n.parentElement || n;
+        }
+      }
+    }
+    return null;
+  }
+
+  function ensureInlineVoiceSelector(container, voices, selectedVoice) {
+    if (!container || !voices || voices.length === 0) return false;
+    let wrapper = container.querySelector('#sentence-stream-inline-voice-wrapper');
+    let select = container.querySelector('#sentence-stream-inline-voice');
+    if (!wrapper) {
+      wrapper = document.createElement('div');
+      wrapper.id = 'sentence-stream-inline-voice-wrapper';
+      wrapper.style.cssText = [
+        'margin-top:8px',
+        'padding:8px',
+        'border:1px solid rgba(148,163,184,.35)',
+        'border-radius:8px',
+        'background:rgba(2,6,23,.03)'
+      ].join(';');
+      container.appendChild(wrapper);
+    }
+    if (!select) {
+      const title = document.createElement('div');
+      title.textContent = 'Voice Selector (patched)';
+      title.style.cssText = 'font-size:12px;opacity:.75;margin-bottom:6px;';
+      wrapper.appendChild(title);
+
+      select = document.createElement('select');
+      select.id = 'sentence-stream-inline-voice';
+      select.style.cssText = 'width:100%;padding:6px 8px;border-radius:6px;';
+      wrapper.appendChild(select);
+
+      select.addEventListener('change', async () => {
+        try {
+          await updateVoiceInConfig(select.value);
+          log('voice updated via inline selector:', select.value);
+        } catch (err) {
+          console.warn(LOG_PREFIX, 'inline voice update failed', err);
+        }
+      });
+    }
+
+    const currentOptions = Array.from(select.options || []).map((o) => o.value);
+    const expected = voices.map((v) => v.id);
+    const isSame =
+      currentOptions.length === expected.length &&
+      currentOptions.every((v, idx) => v === expected[idx]);
+    if (!isSame) {
+      while (select.options.length > 0) select.remove(0);
+      for (const v of voices) {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.name || v.id;
+        select.appendChild(opt);
+      }
+    }
+    if (selectedVoice && expected.includes(selectedVoice)) {
+      select.value = selectedVoice;
+    }
+    return true;
+  }
+
   async function patchTtsVoiceSelects() {
     const now = Date.now();
     if (now - voicePatchState.lastPatchAt < 1200) return;
+    if (!isAudioSettingsVisible()) return;
     voicePatchState.lastPatchAt = now;
     try {
       const [config, voices] = await Promise.all([
@@ -127,6 +214,10 @@
       let patchedCount = 0;
       for (const sel of selects) {
         if (patchVoiceSelectElement(sel, voices, selectedVoice)) patchedCount++;
+      }
+      const rowContainer = findVoiceRowContainer();
+      if (ensureInlineVoiceSelector(rowContainer, voices, selectedVoice)) {
+        patchedCount++;
       }
       if (patchedCount > 0) {
         log('patched TTS voice selects:', patchedCount, 'selected=', selectedVoice);
@@ -388,7 +479,7 @@
   observer.observe(document.documentElement, { childList: true, subtree: true });
   setInterval(() => {
     patchTtsVoiceSelects();
-  }, 2500);
+  }, 8000);
   patchTtsVoiceSelects();
 
   window.__openWebuiSentenceStreamMvp = {
