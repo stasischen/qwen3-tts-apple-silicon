@@ -255,10 +255,20 @@
     return true;
   }
 
+  function hideFloatingVoiceSelector() {
+    const panel = document.getElementById('sentence-stream-floating-voice-panel');
+    if (panel) {
+      panel.style.display = 'none';
+    }
+  }
+
   async function patchTtsVoiceSelects() {
     const now = Date.now();
     if (now - voicePatchState.lastPatchAt < 1200) return;
-    if (!isAudioSettingsVisible()) return;
+    if (!isAudioSettingsVisible()) {
+      hideFloatingVoiceSelector();
+      return;
+    }
     voicePatchState.lastPatchAt = now;
     try {
       const [config, voices] = await Promise.all([
@@ -281,6 +291,8 @@
       if (ensureFloatingVoiceSelector(voices, selectedVoice)) {
         patchedCount++;
       }
+      const panel = document.getElementById('sentence-stream-floating-voice-panel');
+      if (panel) panel.style.display = '';
       if (patchedCount > 0) {
         log('patched TTS voice selects:', patchedCount, 'selected=', selectedVoice);
       }
