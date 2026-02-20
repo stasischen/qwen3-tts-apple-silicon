@@ -135,6 +135,18 @@
     }, 6000);
   }
 
+  function fallbackClick(btn) {
+    if (!btn) return;
+    btn.dataset.sentenceStreamBypass = '1';
+    try {
+      btn.click();
+    } finally {
+      setTimeout(() => {
+        delete btn.dataset.sentenceStreamBypass;
+      }, 0);
+    }
+  }
+
   async function streamSpeech(messageId, text) {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -245,6 +257,7 @@
     handleSpeakClick(btn, event).catch((err) => {
       stopPlayback();
       showStreamError(err && err.message ? err.message : String(err));
+      fallbackClick(btn);
     });
   }
 
