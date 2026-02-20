@@ -8,6 +8,7 @@ import io
 import gc
 import base64
 import logging
+import time
 import warnings
 from pathlib import Path
 from typing import Optional, List, Dict
@@ -1452,6 +1453,8 @@ async def openai_audio_speech(request: OpenAITTSRequest):
 @app.post("/v1/audio/speech/stream")
 async def openai_audio_speech_stream(request: OpenAITTSStreamRequest):
     """OpenAI-compatible sentence streaming endpoint for Open WebUI MVP."""
+    request_started = time.perf_counter()
+    request_tag = f"openai-stream-{int(time.time() * 1000) % 1000000}"
     enabled = request.sentence_streaming
     if enabled is None:
         enabled = bool(openai_tts_preferences.get("sentence_streaming_enabled", False))
@@ -1466,11 +1469,23 @@ async def openai_audio_speech_stream(request: OpenAITTSStreamRequest):
         max_sentence_chars = int(openai_tts_preferences.get("max_sentence_chars", 220))
     prebuffer_chunks = int(openai_tts_preferences.get("prebuffer_chunks", 1))
     segments = split_sentences(request.input, max_sentence_chars)
+    logger.info(
+        "[%s] request accepted chars=%d segments=%d voice=%s speed=%.2f",
+        request_tag,
+        len(request.input or ""),
+        len(segments),
+        request.voice,
+        request.speed,
+    )
 
     def generate_stream():
         context = None
+        first_chunk_ready = False
         try:
+            context_started = time.perf_counter()
             context = _build_openai_tts_context(request.voice)
+            context_elapsed = time.perf_counter() - context_started
+            logger.info("[%s] context ready in %.2fs", request_tag, context_elapsed)
             total_chunks = len(segments)
             start_payload = {
                 "type": "start",
@@ -1479,9 +1494,23 @@ async def openai_audio_speech_stream(request: OpenAITTSStreamRequest):
                 "max_sentence_chars": max_sentence_chars,
             }
             yield f"data: {json_module.dumps(start_payload)}\n\n"
+            logger.info("[%s] start event sent total_chunks=%d", request_tag, total_chunks)
 
             for idx, segment in enumerate(segments):
+                chunk_started = time.perf_counter()
+                logger.info(
+                    "[%s] chunk %d/%d generating chars=%d",
+                    request_tag,
+                    idx + 1,
+                    total_chunks,
+                    len(segment),
+                )
                 audio_data, sample_rate = _generate_openai_tts_audio(context, segment, request.speed)
+                chunk_elapsed = time.perf_counter() - chunk_started
+                total_elapsed = time.perf_counter() - request_started
+                if not first_chunk_ready:
+                    first_chunk_ready = True
+                    logger.info("[%s] first chunk ready in %.2fs", request_tag, total_elapsed)
                 payload = {
                     "type": "chunk",
                     "chunk_index": idx,
@@ -1491,8 +1520,21 @@ async def openai_audio_speech_stream(request: OpenAITTSStreamRequest):
                     "audio": numpy_to_base64(audio_data, sample_rate),
                 }
                 yield f"data: {json_module.dumps(payload)}\n\n"
+                logger.info(
+                    "[%s] chunk %d/%d sent gen=%.2fs total=%.2fs",
+                    request_tag,
+                    idx + 1,
+                    total_chunks,
+                    chunk_elapsed,
+                    total_elapsed,
+                )
 
             yield f"data: {json_module.dumps({'type': 'done', 'total_chunks': total_chunks})}\n\n"
+            logger.info(
+                "[%s] done sent total_time=%.2fs",
+                request_tag,
+                time.perf_counter() - request_started,
+            )
         except Exception as e:
             logger.error(f"OpenAI sentence streaming error: {e}")
             yield f"data: {json_module.dumps({'type': 'error', 'error': str(e)})}\n\n"
