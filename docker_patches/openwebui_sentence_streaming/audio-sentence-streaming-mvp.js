@@ -283,8 +283,8 @@
         'padding:6px 8px',
         'border-radius:6px',
         'border:1px solid #94a3b8',
-        'background:#ffffff',
-        'color:#0f172a',
+        'background:#0f172a',
+        'color:#f8fafc',
         'font-weight:600',
       ].join(';');
       panel.appendChild(select);
