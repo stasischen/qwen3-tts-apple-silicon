@@ -110,14 +110,40 @@
     return true;
   }
 
+  function isElementVisible(el) {
+    if (!el) return false;
+    if (el.id === 'sentence-stream-floating-voice-panel') return false;
+    if (el.closest && el.closest('#sentence-stream-floating-voice-panel')) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    return el.getClientRects && el.getClientRects().length > 0;
+  }
+
   function isAudioSettingsVisible() {
-    const txt = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
-    return (
-      txt.includes('文字轉語音') ||
-      txt.includes('tts') ||
-      txt.includes('text-to-speech') ||
-      txt.includes('voice')
-    );
+    const roots = Array.from(
+      document.querySelectorAll('dialog,[role="dialog"],.modal,section,main,form')
+    ).filter(isElementVisible);
+
+    const candidates = roots.length ? roots : [document.body];
+    for (const root of candidates) {
+      const text = (root.innerText || '').toLowerCase();
+      const hasTts =
+        text.includes('文字轉語音') ||
+        text.includes('text-to-speech') ||
+        text.includes('tts');
+      const hasVoice =
+        text.includes('聲音') ||
+        text.includes('voice');
+      const hasStt =
+        text.includes('語音轉文字') ||
+        text.includes('speech-to-text') ||
+        text.includes('stt');
+      // Require settings-context signals to avoid false positives in chat page.
+      if (hasTts && hasVoice && hasStt) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function findVoiceRowContainer() {
