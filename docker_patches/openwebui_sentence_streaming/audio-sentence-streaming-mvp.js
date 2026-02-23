@@ -16,6 +16,7 @@
     config: null,
     lastPatchAt: 0,
     pinMode: localStorage.getItem('sentenceStreamVoicePanelMode') === 'pinned',
+    autoPlayEnabled: localStorage.getItem('sentenceStreamAutoPlay') === 'enabled',
   };
 
   function log(...args) {
@@ -248,8 +249,11 @@
       title.style.cssText = 'font-size:12px;opacity:.85;margin-bottom:8px;';
       panel.appendChild(title);
 
+      const controlsRow = document.createElement('div');
+      controlsRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px 12px;font-size:12px;opacity:.9;margin-bottom:8px;';
+
       const modeRow = document.createElement('label');
-      modeRow.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;opacity:.9;margin-bottom:8px;cursor:pointer;';
+      modeRow.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;';
       const modeCheckbox = document.createElement('input');
       modeCheckbox.type = 'checkbox';
       modeCheckbox.id = 'sentence-stream-floating-voice-pin';
@@ -259,7 +263,22 @@
       modeText.textContent = voicePatchState.pinMode ? 'Always show' : 'Auto-hide';
       modeRow.appendChild(modeCheckbox);
       modeRow.appendChild(modeText);
-      panel.appendChild(modeRow);
+
+      const autoPlayRow = document.createElement('label');
+      autoPlayRow.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;';
+      const autoPlayCheckbox = document.createElement('input');
+      autoPlayCheckbox.type = 'checkbox';
+      autoPlayCheckbox.id = 'sentence-stream-floating-voice-autoplay';
+      autoPlayCheckbox.checked = !!voicePatchState.autoPlayEnabled;
+      const autoPlayText = document.createElement('span');
+      autoPlayText.id = 'sentence-stream-floating-voice-autoplay-text';
+      autoPlayText.textContent = 'Auto-play';
+      autoPlayRow.appendChild(autoPlayCheckbox);
+      autoPlayRow.appendChild(autoPlayText);
+
+      controlsRow.appendChild(modeRow);
+      controlsRow.appendChild(autoPlayRow);
+      panel.appendChild(controlsRow);
 
       const currentText = document.createElement('div');
       currentText.id = 'sentence-stream-floating-voice-current';
@@ -274,6 +293,14 @@
           voicePatchState.pinMode ? 'pinned' : 'auto'
         );
         modeText.textContent = voicePatchState.pinMode ? 'Always show' : 'Auto-hide';
+      });
+
+      autoPlayCheckbox.addEventListener('change', () => {
+        voicePatchState.autoPlayEnabled = !!autoPlayCheckbox.checked;
+        localStorage.setItem(
+          'sentenceStreamAutoPlay',
+          voicePatchState.autoPlayEnabled ? 'enabled' : 'disabled'
+        );
       });
 
       select = document.createElement('select');
@@ -608,7 +635,7 @@
 
     // Disable auto-triggered TTS playback after message generation.
     // Only allow trusted user clicks to start playback.
-    if (!event.isTrusted) {
+    if (!event.isTrusted && !voicePatchState.autoPlayEnabled) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
