@@ -15,7 +15,8 @@
     voices: null,
     config: null,
     lastPatchAt: 0,
-    pinMode: localStorage.getItem('sentenceStreamVoicePanelMode') === 'pinned',
+    // Default to pinned so panel is visible after upgrades/reloads unless user explicitly chose auto-hide.
+    pinMode: localStorage.getItem('sentenceStreamVoicePanelMode') !== 'auto',
     autoPlayEnabled: localStorage.getItem('sentenceStreamAutoPlay') === 'enabled',
   };
 
