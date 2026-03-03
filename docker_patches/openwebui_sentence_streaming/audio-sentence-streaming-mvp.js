@@ -518,6 +518,17 @@
     }, 6000);
   }
 
+  function isAbortLikeError(err) {
+    if (!err) return false;
+    const msg = String(err && err.message ? err.message : err).toLowerCase();
+    return (
+      msg.includes('aborted') ||
+      msg.includes('aborterror') ||
+      msg.includes('bodystreambuffer was aborted') ||
+      msg.includes('the user aborted a request')
+    );
+  }
+
   function fallbackClick(btn) {
     if (!btn) return;
     btn.dataset.sentenceStreamBypass = '1';
@@ -647,6 +658,9 @@
 
     handleSpeakClick(btn, event).catch((err) => {
       stopPlayback();
+      if (isAbortLikeError(err)) {
+        return;
+      }
       showStreamError(err && err.message ? err.message : String(err));
       fallbackClick(btn);
     });
