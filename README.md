@@ -155,6 +155,18 @@ curl -X POST "http://127.0.0.1:5050/v1/audio/speech" \
 4. Confirm server logs show multiple sentence chunk generations for `/v1/audio/speech/stream`.
 5. Turn off sentence streaming (`sentence_streaming_enabled=false`) and confirm TTS still works via `/v1/audio/speech` full WAV fallback.
 
+### Open WebUI runtime patch note
+
+If your Open WebUI Docker image is upgraded/recreated, runtime files under `/app/build` and `/app/backend` are reset.
+Re-apply the patch bundle:
+
+```bash
+cd /Users/ywchen/Dev/tools/pinokio/api/Qwen3-TTS-MLX-WebUI-Enhanced.git/app/docker_patches/openwebui_sentence_streaming
+./apply_to_container.sh open-webui
+```
+
+Then hard-refresh your browser (`Cmd+Shift+R`).
+
 ## Output Files
 
 Generated audio files are saved to:

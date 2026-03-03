@@ -7,6 +7,8 @@ cd /Users/ywchen/Dev/tools/pinokio/api/Qwen3-TTS-MLX-WebUI-Enhanced.git/app/dock
 ./apply_to_container.sh open-webui
 ```
 
+After Open WebUI image upgrades/recreates, run this again (runtime files in `/app/build` and `/app/backend` are overwritten by container refresh).
+
 ## 2) Get Open WebUI auth token
 
 Use browser DevTools on your Open WebUI page and copy `localStorage.token`.
@@ -68,8 +70,24 @@ curl -X POST http://127.0.0.1:3000/api/v1/audio/speech \
 4. Click a message speaker button (`speak-button-*`) and confirm audio starts before full text would finish (chunk-by-chunk).
 5. Set `tts.SENTENCE_STREAMING_ENABLED=false` through config API and verify UI falls back to original `/api/v1/audio/speech` path.
 
-## 7) Frontend hook smoke check
+## 7) Quick diagnosis: stream vs fallback
+
+Use these logs while clicking speak:
+
+```bash
+docker logs -f open-webui 2>&1 | grep -E "/api/v1/audio/speech/stream|/api/v1/audio/speech"
+```
+
+Interpretation:
+- `POST /api/v1/audio/speech/stream 200`: streaming path is active.
+- `POST /api/v1/audio/speech/stream 400` then `/api/v1/audio/speech 200`: stream rejected, fallback used.
+- only `/api/v1/audio/speech 200`: direct fallback path.
+
+## 8) Frontend hook smoke check
 
 ```bash
 curl -s http://127.0.0.1:3000 | grep -n \"audio-sentence-streaming-mvp.js\"
 ```
+
+Expected: script tag includes a version query string (cache-busting), for example:
+- `/audio-sentence-streaming-mvp.js?v=autoplay-panel-2`
